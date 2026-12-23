@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, TypedDict, get_args
 
-from qbit_core.errors import InvalidInputError, QbitCoreError, RefusalCode
+from qbit_core.errors import InvalidInputError, QbitCoreError
 from qbit_core.qbit.fields import (
     UNSET_NUMERIC,
     get_field_as_string,
@@ -491,28 +491,29 @@ class Selection:
     matched: tuple[TorrentSnapshot, ...]
     request: SelectionRequest
     resolved_hash: str | None = None
+    # `host:port` addresses worth suggesting when a bare-host tracker
+    # filter matched nothing but that host exists with a port.
+    tracker_host_suggestions: tuple[str, ...] = ()
 
 
-_RANGE_LABELS: tuple[tuple[str, str], ...] = (
-    ("ratio", "ratio"),
-    ("size", "size"),
-    ("progress", "progress"),
-    ("uploaded", "uploaded size"),
-    ("seeding_time", "seeding time"),
+_RANGE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("ratio", "--ratio"),
+    ("size", "--size"),
+    ("progress", "--progress"),
+    ("uploaded", "--uploaded"),
+    ("seeding_time", "--seeded-for"),
 )
 
-_WINDOW_LABELS: tuple[tuple[str, str], ...] = (
-    ("added", "added"),
-    ("last_activity", "last activity"),
-    ("completed_at", "completion"),
-)
-
-# Criterion, included field, excluded field, label.
-_EXCLUSIONS: tuple[tuple[str, str, str, str], ...] = (
-    ("categories", "categories", "categories_excluded", "category"),
-    ("states", "states", "states_excluded", "state"),
-    ("save_paths", "save_path_prefixes", "save_paths_excluded", "save path"),
-    ("name", "name_contains", "name_excluded", "name"),
+_EXCLUSION_OPTIONS: tuple[tuple[str, str, str, str], ...] = (
+    ("categories", "categories_excluded", "--category", "--exclude-category"),
+    ("states", "states_excluded", "--state", "--exclude-state"),
+    (
+        "save_path_prefixes",
+        "save_paths_excluded",
+        "--save-path",
+        "--exclude-save-path",
+    ),
+    ("name_contains", "name_excluded", "--name-contains", "--exclude-name"),
 )
 
 
@@ -525,67 +526,70 @@ def validate_torrent_filter(filters: TorrentFilter) -> None:
     difference is whether the contradiction is in the request itself or
     in the data.
     """
-    for attribute, label in _RANGE_LABELS:
+    for attribute, option in _RANGE_OPTIONS:
         bounds: Range[Any] = getattr(filters, attribute)
         if bounds.is_impossible:
             raise InvalidInputError(
-                f"The minimum {label} ({bounds.min}) is greater than the "
-                f"maximum ({bounds.max}); no torrent can satisfy both.",
-                code=RefusalCode.IMPOSSIBLE_RANGE,
-                criterion=attribute,
-                minimum=bounds.min,
-                maximum=bounds.max,
+                f"{option}-min ({bounds.min}) is greater than {option}-max "
+                f"({bounds.max}); no torrent can satisfy both."
             )
 
-    for attribute, label in _WINDOW_LABELS:
-        window: Range[datetime] = getattr(filters, attribute)
-        if window.is_impossible:
-            raise InvalidInputError(
-                f"The two bounds on the {label} date describe an empty time "
-                "window; no torrent can satisfy both.",
-                code=RefusalCode.EMPTY_TIME_WINDOW,
-                criterion=attribute,
-            )
+    if filters.added.is_impossible:
+        raise InvalidInputError(
+            "--newer-than and --older-than describe an empty time window; "
+            "no torrent can satisfy both."
+        )
 
-    for criterion, included, excluded, label in _EXCLUSIONS:
+    if filters.last_activity.is_impossible:
+        raise InvalidInputError(
+            "--inactive-for and --active-within describe an empty time "
+            "window; no torrent can satisfy both."
+        )
+
+    if filters.completed_at.is_impossible:
+        raise InvalidInputError(
+            "--completed-before and --completed-within describe an empty "
+            "time window; no torrent can satisfy both."
+        )
+
+    for included, excluded, option, exclude_option in _EXCLUSION_OPTIONS:
         _reject_overlap(
             getattr(filters, included),
             getattr(filters, excluded),
-            criterion=criterion,
-            label=label,
+            option=option,
+            exclude_option=exclude_option,
         )
 
     _reject_overlap(
         filters.tags.any_of + filters.tags.all_of,
         filters.tags.none_of,
-        criterion="tags",
-        label="tag",
+        option="--tag/--tag-all",
+        exclude_option="--exclude-tag",
     )
 
     if filters.trackers:
         _reject_overlap(
             filters.trackers,
             filters.trackers_excluded,
-            criterion="trackers",
-            label="tracker",
+            option="--tracker",
+            exclude_option="--exclude-tracker",
         )
         if filters.has_trackers is False:
             raise InvalidInputError(
-                "A torrent cannot both have no tracker and announce to one.",
-                code=RefusalCode.NO_TRACKER_WITH_TRACKER,
+                "--no-tracker cannot be combined with --tracker: a torrent "
+                "cannot both have no tracker and announce to one."
             )
 
     if filters.has_trackers is False and filters.trackers_excluded:
         raise InvalidInputError(
-            "Excluding a tracker is redundant when asking for torrents with "
-            "no tracker: they announce to none of them.",
-            code=RefusalCode.NO_TRACKER_WITH_EXCLUSION,
+            "--exclude-tracker is redundant with --no-tracker: a torrent "
+            "with no tracker announces to none of them."
         )
 
     if filters.has_trackers is False and filters.tracker_health:
         raise InvalidInputError(
-            "A torrent with no tracker has no tracker health.",
-            code=RefusalCode.NO_TRACKER_WITH_HEALTH,
+            "--no-tracker cannot be combined with --tracker-health: a "
+            "torrent with no tracker has no tracker health."
         )
 
     if filters.name_regex is not None:
@@ -593,9 +597,7 @@ def validate_torrent_filter(filters: TorrentFilter) -> None:
             re.compile(filters.name_regex)
         except re.error as error:
             raise InvalidInputError(
-                f"The name pattern is not a valid regular expression: {error}.",
-                code=RefusalCode.INVALID_NAME_PATTERN,
-                reason=str(error),
+                f"--name-regex is not a valid regular expression: {error}."
             ) from None
 
 
@@ -603,8 +605,8 @@ def _reject_overlap(
     included: Collection[str],
     excluded: Collection[str],
     *,
-    criterion: str,
-    label: str,
+    option: str,
+    exclude_option: str,
 ) -> None:
     """Reject a value asked for and excluded at once.
 
@@ -617,18 +619,15 @@ def _reject_overlap(
     )
     if overlap:
         raise InvalidInputError(
-            f"'{overlap[0]}' is both required and excluded by the {label} "
-            "filter; no torrent can satisfy both.",
-            code=RefusalCode.REQUIRED_AND_EXCLUDED,
-            criterion=criterion,
-            value=overlap[0],
+            f"'{overlap[0]}' is required by {option} and refused by "
+            f"{exclude_option}; no torrent can satisfy both."
         )
 
 
 def validate_selection_request(request: SelectionRequest) -> None:
     """Ensure a mutation selector is safe and unambiguous.
 
-    A hash never combines with `select_all` or a filter; `select_all` (an
+    `--hash` never combines with `--all` or a filter; `--all` (an
     explicit acknowledgement of whole-instance scope) never combines
     with a filter either. Otherwise one or more filters may define the
     selection, but `SelectionRequest.has_selector` must hold -- no
@@ -638,24 +637,21 @@ def validate_selection_request(request: SelectionRequest) -> None:
     """
     if request.torrent_hash is not None:
         if request.select_all or not request.filters.is_empty:
-            raise InvalidInputError(
-                "A torrent hash must be the only selector.",
-                code=RefusalCode.HASH_NOT_ALONE,
+            raise ValueError(
+                "Use --hash alone, without --all or any other filter."
             )
         return
 
     if request.select_all:
         if not request.filters.is_empty:
-            raise InvalidInputError(
-                "Selecting every torrent does not combine with a filter.",
-                code=RefusalCode.ALL_NOT_ALONE,
-            )
+            raise ValueError("Use --all alone, without any other filter.")
         return
 
     if not request.has_selector:
-        raise InvalidInputError(
-            "Name a torrent hash, every torrent, or at least one filter.",
-            code=RefusalCode.NO_SELECTOR,
+        raise ValueError(
+            "Provide --hash, --all, or at least one filter (--category, "
+            "--state, --tracker, --completed, --incomplete, --active, "
+            "--inactive, --stalled, --errored)."
         )
 
 

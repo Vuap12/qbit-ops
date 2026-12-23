@@ -14,7 +14,7 @@ from difflib import get_close_matches
 from enum import StrEnum
 from typing import Any, Literal
 
-from qbit_core.errors import InvalidInputError, RefusalCode
+from qbit_core.errors import InvalidInputError
 from qbit_core.features.trackers import (
     TrackerHealth,
     classify_raw_tracker_status,
@@ -23,6 +23,7 @@ from qbit_core.features.trackers import (
     has_tracker_host,
     normalize_tracker_host,
     sanitize_tracker_text,
+    tracker_host_port_suggestion,
 )
 from qbit_core.qbit.fields import (
     get_active_tracker_urls,
@@ -92,14 +93,11 @@ __all__ = [
     "get_safe_tracker_details",
     "inspect_filtered_torrents",
     "inspect_torrent",
-    "known_categories",
     "known_tags",
     "list_category_usage",
     "list_torrent_snapshots",
     "pause_torrents_by_hash",
     "plan_bulk_torrent_action",
-    "read_torrent_items",
-    "read_torrent_trackers",
     "resolve_category_availability",
     "resume_torrents_by_hash",
     "search_torrents",
@@ -187,18 +185,10 @@ def build_torrent_filter(
 
     Bounded families arrive as `Range` objects holding resolved values.
     """
-    for first, second, both in (
-        ("completed", "incomplete", completed and incomplete),
-        ("active", "inactive", active and inactive),
-    ):
-        if both:
-            raise InvalidInputError(
-                f"A torrent filter cannot ask for both {first} and {second} "
-                "torrents.",
-                code=RefusalCode.EXCLUSIVE_CRITERIA,
-                first=first,
-                second=second,
-            )
+    if completed and incomplete:
+        raise ValueError("Use --completed or --incomplete, not both.")
+    if active and inactive:
+        raise ValueError("Use --active or --inactive, not both.")
 
     filters = TorrentFilter(
         categories=normalize_tokens(categories),
@@ -213,18 +203,22 @@ def build_torrent_filter(
         name_contains=normalize_tokens(name_contains),
         name_excluded=normalize_tokens(name_excluded),
         name_regex=name_regex,
-        states=_normalize_states(states, excluded=False),
-        states_excluded=_normalize_states(states_excluded, excluded=True),
+        states=_normalize_states(states, option="--state"),
+        states_excluded=_normalize_states(
+            states_excluded, option="--exclude-state"
+        ),
         trackers=tuple(
             dict.fromkeys(
-                _normalize_tracker_host_filter(wanted, excluded=False)
+                _normalize_tracker_host_option(wanted, option="--tracker")
                 for wanted in trackers
             )
         ),
         trackers_excluded=tuple(
             dict.fromkeys(
-                _normalize_tracker_host_filter(unwanted, excluded=True)
-                for unwanted in trackers_excluded
+                _normalize_tracker_host_option(
+                    excluded, option="--exclude-tracker"
+                )
+                for excluded in trackers_excluded
             )
         ),
         has_trackers=has_trackers,
@@ -248,7 +242,7 @@ def build_torrent_filter(
 
 
 def _normalize_states(
-    states: Sequence[str], *, excluded: bool
+    states: Sequence[str], *, option: str
 ) -> tuple[TorrentStateGroup, ...]:
     """Validate state tokens against the one public vocabulary."""
     normalized: list[TorrentStateGroup] = []
@@ -256,13 +250,9 @@ def _normalize_states(
         candidate = state.strip().lower()
         if candidate not in STATE_FILTER_VALUES:
             supported = ", ".join(sorted(STATE_FILTER_VALUES))
-            kind = "excluded torrent state" if excluded else "torrent state"
-            raise InvalidInputError(
-                f"Unknown {kind} '{state}'. Supported values: {supported}.",
-                code=RefusalCode.UNKNOWN_STATE,
-                value=state,
-                excluded=excluded,
-                supported=supported,
+            raise ValueError(
+                f"Unknown {option} value '{state}'. Supported values: "
+                f"{supported}."
             )
         if candidate not in normalized:
             normalized.append(candidate)  # type: ignore[arg-type]
@@ -281,21 +271,17 @@ def _normalize_tracker_health(values: Sequence[str]) -> tuple[str, ...]:
     for value in values:
         candidate = value.strip().lower()
         if candidate not in supported:
-            listed = ", ".join(sorted(supported))
-            raise InvalidInputError(
-                f"Unknown tracker health '{value}'. Supported values: "
-                f"{listed}.",
-                code=RefusalCode.UNKNOWN_TRACKER_HEALTH,
-                value=value,
-                supported=listed,
+            raise ValueError(
+                f"Unknown --tracker-health value '{value}'. Supported "
+                f"values: {', '.join(sorted(supported))}."
             )
         if candidate not in normalized:
             normalized.append(candidate)
     return tuple(normalized)
 
 
-def _normalize_tracker_host_filter(value: str, *, excluded: bool) -> str:
-    """Reduce one tracker filter value to a bare `host[:port]`.
+def _normalize_tracker_host_option(value: str, *, option: str) -> str:
+    """Reduce one tracker option value to a bare `host[:port]`.
 
     Accepting a full announce URL is a convenience, but only its host
     and port survive -- which is also what keeps a passkey out of the
@@ -303,12 +289,7 @@ def _normalize_tracker_host_filter(value: str, *, excluded: bool) -> str:
     """
     normalized = normalize_tracker_host(value)
     if normalized == "":
-        kind = "excluded tracker" if excluded else "tracker to match"
-        raise InvalidInputError(
-            f"The {kind} must not be empty or whitespace-only.",
-            code=RefusalCode.BLANK_TRACKER,
-            excluded=excluded,
-        )
+        raise ValueError(f"{option} must not be empty or whitespace-only.")
     return normalized
 
 
@@ -356,11 +337,26 @@ def select_torrents(
         )
     ]
 
+    suggestions: tuple[str, ...] = ()
+    if not matched and filters.trackers:
+        all_urls = [
+            url
+            for torrent in inspection.torrents
+            for url in torrent.active_tracker_urls
+        ]
+        suggestions = tuple(
+            suggestion
+            for wanted in filters.trackers
+            if (suggestion := tracker_host_port_suggestion(all_urls, wanted))
+            is not None
+        )
+
     return (
         Selection(
             scanned=inspection.selection.scanned,
             matched=tuple(torrent.snapshot for torrent in matched),
             request=SelectionRequest(filters=filters),
+            tracker_host_suggestions=suggestions,
         ),
         {torrent.snapshot.hash: torrent.tracker_count for torrent in matched},
     )
@@ -493,12 +489,10 @@ def search_torrents(
     """
     validate_search_query(query)
     if filters.requires_inspection:
-        fields = ", ".join(INSPECTION_ONLY_FILTER_FIELDS)
         raise InvalidInputError(
-            "Searching by name does not support tracker-derived filters "
-            f"({fields}); use select_torrents for those criteria instead.",
-            code=RefusalCode.SEARCH_NEEDS_NO_TRACKER,
-            fields=fields,
+            "torrents search does not support tracker-derived filters "
+            f"({', '.join(INSPECTION_ONLY_FILTER_FIELDS)}); use "
+            "`torrents list` for those criteria instead."
         )
 
     all_torrents = list(client.torrents_info())
@@ -532,20 +526,6 @@ def list_torrent_snapshots(
         wanted = list(hashes)
         items = client.torrents_info(torrent_hashes=wanted) if wanted else []
     return tuple(build_torrent_snapshot(torrent) for torrent in items)
-
-
-def read_torrent_items(client: Any) -> list[Any]:
-    """The library as qBittorrent lists it, unreduced: what
-    `build_bulk_action_plan_from_snapshot` takes. One `torrents_info()` call.
-    """
-    return list(client.torrents_info())
-
-
-def read_torrent_trackers(client: Any, torrent_hash: str) -> Any:
-    """One torrent's trackers as qBittorrent answers them, announce URLs
-    included: `get_safe_tracker_details` reduces them before display.
-    """
-    return client.torrents_trackers(torrent_hash)
 
 
 def list_category_usage(client: Any) -> dict[str, int]:
@@ -858,17 +838,14 @@ def resolve_category_availability(
     return True
 
 
-def known_categories(client: Any) -> tuple[str, ...]:
-    """Every category declared on the instance, used or not. One
-    `torrents_categories()` call."""
-    return tuple(sorted(client.torrents_categories()))
-
-
 def known_tags(client: Any) -> tuple[str, ...]:
     """Every tag declared on the instance, including one no torrent
     currently carries -- what `TorrentSnapshot.tags` cannot give, since
     it only ever reports a torrent's own tags. One `torrents_tags()`
     call.
+
+    The tag counterpart of `client.torrents_categories()`, called
+    directly, with no wrapper, at every existing call site.
     """
     return tuple(sorted(client.torrents_tags()))
 

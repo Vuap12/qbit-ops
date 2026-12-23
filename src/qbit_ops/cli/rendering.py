@@ -1269,6 +1269,8 @@ def print_torrent_selection(
 
     if not torrents:
         typer.echo("No torrents found.")
+        for suggestion in selection.tracker_host_suggestions:
+            typer.echo(f"Did you mean {suggestion}?")
     else:
         columns = ["Name", "Hash", "Category", "State", "Progress", "Ratio"]
         if inspected:
@@ -2186,7 +2188,7 @@ def replacement_summary_rows(
     already_had_target = sum(
         1 for change in plan.changes if change.already_had_target
     )
-    return {
+    rows: dict[str, Any] = {
         "scanned": plan.scanned,
         "matched": plan.matched,
         "matched_source": plan.matched_source,
@@ -2196,6 +2198,9 @@ def replacement_summary_rows(
         "removed_urls": plan.removed_url_count,
         "status": status,
     }
+    if plan.source_host_suggestion is not None:
+        rows["did_you_mean"] = plan.source_host_suggestion
+    return rows
 
 
 def print_replacement_details(

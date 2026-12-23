@@ -337,6 +337,31 @@ def test_list_tracker_filter_never_renders_a_passkey(
     assert "SUPER-SECRET-PASSKEY" not in result.stderr
 
 
+def test_list_tracker_filter_suggests_port_on_no_match(
+    runner: CliRunner, configure_qbit_backend
+) -> None:
+    client = FakeQbitClient(
+        torrents=[make_torrent(hash=TORRENT_A, state="uploading")],
+        trackers_by_hash={
+            TORRENT_A: [
+                {"url": "http://old.example:6969/announce", "status": "2"}
+            ]
+        },
+    )
+    configure_qbit_backend(client=client)
+
+    result = runner.invoke(
+        app, ["torrents", "list", "--tracker", "old.example"]
+    )
+    absent = runner.invoke(
+        app, ["torrents", "list", "--tracker", "absent.example"]
+    )
+
+    assert "No torrents found." in result.stdout
+    assert "Did you mean old.example:6969?" in result.stdout
+    assert "Did you mean" not in absent.stdout
+
+
 # --- Bulk mutations: each filter, NO_MATCH/NO_CHANGES, safety refusals -----
 
 

@@ -21,6 +21,7 @@ from qbit_core.features.trackers import (
     plan_tracker_removal,
     plan_tracker_replacement,
     sanitize_tracker_text,
+    tracker_host_port_suggestion,
 )
 from qbit_core.shared.inspection import Inspection, select_and_inspect
 from qbit_core.shared.selection import SelectionRequest
@@ -574,6 +575,33 @@ def test_plan_tracker_replacement_reports_matching_torrents() -> None:
     assert plan.removed_url_count == 0
     assert client.edited_trackers == []
     assert client.removed_trackers == []
+
+
+def test_tracker_host_port_suggestion_only_for_bare_host() -> None:
+    urls = ["http://old.example:6969/announce"]
+
+    assert tracker_host_port_suggestion(urls, "old.example") == (
+        "old.example:6969"
+    )
+    assert tracker_host_port_suggestion(urls, "old.example:6969") is None
+    assert tracker_host_port_suggestion(urls, "absent.example") is None
+
+
+def test_plan_tracker_replacement_suggests_port_on_no_match() -> None:
+    client = FakeQbitClient(
+        trackers_by_hash={
+            "hash-a": [{"url": "http://old.example:6969/announce"}],
+        }
+    )
+
+    plan = plan_tracker_replacement(
+        _inspection(client),
+        source_tracker="old.example",
+        target_tracker="http://new.example/announce",
+    )
+
+    assert plan.matched_source == 0
+    assert plan.source_host_suggestion == "old.example:6969"
 
 
 def test_apply_tracker_replacement_replaces_source_url() -> None:

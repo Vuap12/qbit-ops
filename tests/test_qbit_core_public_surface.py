@@ -48,7 +48,7 @@ _FROZEN_SURFACE: dict[str, str] = {
     """,
     "qbit_core.errors": """
         AppError ErrorCategory InvalidInputError QbitAuthenticationError
-        QbitBannedError QbitConnectionError RefusalCode require_non_blank
+        QbitBannedError QbitConnectionError require_non_blank
     """,
     "qbit_core.features.backup": """
         BackupExportError BackupRestorePlan BackupRestoreResult
@@ -62,15 +62,14 @@ _FROZEN_SURFACE: dict[str, str] = {
         detect_masking_sources try_connection write_connection_env_file
     """,
     "qbit_core.features.doctor": """
-        CheckStatus ConnectionOutcome DoctorCheck DoctorReport
-        collect_doctor_report doctor_exit_code doctor_report_to_csv_rows
-        doctor_report_to_json_dict
+        CheckStatus ConnectionOutcome DoctorReport collect_doctor_report
+        doctor_exit_code doctor_report_to_csv_rows doctor_report_to_json_dict
     """,
     "qbit_core.features.explain": """
         Evidence ExplanationFinding ExplanationReport ExplanationSeverity
         build_torrent_explanation explain_torrent explain_tracker
         explanation_exit_code explanation_report_to_dict
-        format_evidence_value NextAction NextStep explain_torrent_by_hash
+        format_evidence_value
     """,
     "qbit_core.features.stats": """
         LibraryStats TorrentStatsReport collect_torrent_stats
@@ -83,7 +82,7 @@ _FROZEN_SURFACE: dict[str, str] = {
         collect_status_snapshot redact_host shown_host snapshot_to_csv_rows
         snapshot_to_json_dict status_exit_code watch_status
         LIBRARY_REREAD_SECONDS LibraryCache collect_library_delta
-        collect_watched_status read_server_versions read_transfer_rates
+        collect_watched_status
     """,
     "qbit_core.features.torrent_import": """
         TorrentImportError TorrentImportPlan TorrentImportResult
@@ -99,8 +98,7 @@ _FROZEN_SURFACE: dict[str, str] = {
         known_tags list_category_usage list_torrent_snapshots
         pause_torrents_by_hash plan_bulk_torrent_action
         resolve_category_availability resume_torrents_by_hash search_torrents
-        select_torrents select_torrents_from_items known_categories
-        read_torrent_items read_torrent_trackers
+        select_torrents select_torrents_from_items
     """,
     "qbit_core.features.tracker_status": """
         TRACKER_STATUS_CSV_FIELDNAMES TrackerSortField TrackerStatusReport
@@ -121,6 +119,7 @@ _FROZEN_SURFACE: dict[str, str] = {
         plan_tracker_passkey_replacement plan_tracker_removal
         plan_tracker_replacement redact_tracker_identity
         sanitize_tracker_text tracker_host_or_none
+        tracker_host_port_suggestion
     """,
     "qbit_core.features.transfer": """
         SpeedLimits TransferInfo TransferSettings read_transfer_info
